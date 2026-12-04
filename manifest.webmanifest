@@ -1,0 +1,9 @@
+{
+  "name": "Garten Tracker",
+  "short_name": "Garten",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f5ef",
+  "theme_color": "#2f6b3a",
+  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+}
