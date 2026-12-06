@@ -1,6 +1,13 @@
-:root { --bg:#f4f5ef; --card:#fff; --text:#1f2a1f; --muted:#667066; --accent:#2f6b3a; --line:#dde1d6; --warn:#a4520f; }
+/* Farbschemata: Standard = Gartengrün. Jedes Schema hat eine helle und eine dunkle Variante (folgt dem iPhone). */
+:root { --bg:#f4f5ef; --card:#fff; --text:#1f2a1f; --muted:#667066; --accent:#2f6b3a; --accent2:var(--accent); --line:#dde1d6; --warn:#a4520f; }
+:root[data-theme=altrosa] { --bg:#f8f0ef; --text:#3b2a2e; --muted:#7a636b; --accent:#a65a68; --accent2:#a65a68; --line:#eadada; --warn:#9a4a14; }
+:root[data-theme=mint] { --bg:#eef7f3; --text:#1d3a33; --muted:#5b7a71; --accent:#2a7d65; --accent2:#2a7d65; --line:#d3e8df; --warn:#a4520f; }
+:root[data-theme=mix] { --bg:#f7f1ee; --text:#35292b; --muted:#78666b; --accent:#a65a68; --accent2:#6fbfa3; --line:#e9ddd8; --warn:#9a4a14; }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#121712; --card:#1d241d; --text:#e8ede6; --muted:#9aa699; --accent:#7fc58a; --line:#323b32; --warn:#f0a35e; }
+  :root[data-theme=altrosa] { --bg:#1f1719; --card:#2a2023; --text:#f1e6e8; --muted:#b9a5ab; --accent:#e3a1ad; --accent2:#e3a1ad; --line:#3d2f33; }
+  :root[data-theme=mint] { --bg:#101a17; --card:#172420; --text:#e3f2ec; --muted:#94b3a8; --accent:#7fd1b3; --accent2:#7fd1b3; --line:#2a3d36; }
+  :root[data-theme=mix] { --bg:#1c1818; --card:#272121; --text:#f0e7e6; --muted:#b4a3a5; --accent:#e3a1ad; --accent2:#6fbfa3; --line:#3a3131; }
 }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font:17px/1.4 -apple-system, system-ui, sans-serif; }
@@ -53,3 +60,30 @@ dialog h2:first-child { margin-top:0; }
 .tile { background:var(--card); border-radius:12px; padding:12px; color:inherit; text-decoration:none; }
 .tile b { display:block; font-size:30px; color:var(--accent); } .tile small { display:block; color:var(--muted); font-size:13px; }
 #places button { display:block; width:100%; margin-top:8px; text-align:left; }
+button.cell.mine { background:var(--accent); color:var(--bg); }
+button.cell.taken { opacity:.6; }
+
+/* Feinschliff */
+.card, .tile, .weather, dl, .funnel { box-shadow:0 1px 3px rgba(0,0,0,.06); border-radius:16px; }
+h1 { font-weight:700; letter-spacing:-.01em; }
+button, .btn { border-radius:12px; font-weight:600; }
+nav a.active { color:var(--accent); }
+nav a.active::after { content:''; display:block; width:18px; height:3px; margin:2px auto 0; border-radius:2px; background:var(--accent2); }
+.tile b { color:var(--accent); }
+button.cell.filled { border-color:var(--accent2); }
+button.cell.mine { background:var(--accent2); }
+.swatches { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.swatches button { display:flex; flex-direction:column; gap:6px; align-items:flex-start; text-align:left; background:var(--card); color:var(--text); border:2px solid var(--line); }
+.swatches button.on { border-color:var(--accent); }
+.swatches i { display:flex; width:100%; height:22px; border-radius:6px; overflow:hidden; }
+.swatches i b { flex:1; }
+.card > button { flex:none; align-self:center; }
+/* Mengenblock: Balken liegt unter dem Text, oben und unten gleich viel Luft */
+.funnel { background:var(--card); padding:4px 14px; margin-bottom:8px; }
+.funnel div { display:grid; grid-template-columns:1fr auto; align-items:center; gap:2px 12px; padding:12px 0; }
+.funnel div > span:first-child { grid-column:1 / -1; }
+.funnel .bar { display:block; height:4px; border-radius:2px; background:var(--line); }
+.funnel .bar i { display:block; height:100%; border-radius:2px; background:var(--accent2); }
+.funnel .pct { min-width:3em; text-align:right; font-size:15px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.pair label { margin:4px 0 0; }

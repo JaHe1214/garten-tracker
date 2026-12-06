@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Garten">
-  <meta name="theme-color" content="#2f6b3a">
+  <meta name="theme-color" content="#f4f5ef">
   <title>Garten Tracker</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon.png">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem('garten-farbe') || ''; } catch {}</script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -19,7 +20,7 @@
     <a href="#saatgut">📦<span>Saatgut</span></a>
     <a href="#pflanzen">🌱<span>Pflanzen</span></a>
     <a href="#beete">🗺️<span>Beete</span></a>
-    <a href="#backup">💾<span>Backup</span></a>
+    <a href="#backup">⚙️<span>Mehr</span></a>
   </nav>
   <script src="app.js"></script>
 </body>

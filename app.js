@@ -4,6 +4,12 @@ const CATEGORIES = ['Schnittblume', 'Gemüse', 'Kräuter', 'Obst'];
 const ICONS = { 'Schnittblume': '💐', 'Gemüse': '🥕', 'Kräuter': '🌿', 'Obst': '🍓' };
 const STATUS = ['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet', 'Ausgepflanzt', 'Blüht', 'Erntereif', 'Abgeschlossen', 'Fehlgeschlagen'];
 const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+const THEMES = [
+  ['', 'Gartengrün', ['#f4f5ef', '#2f6b3a', '#7fc58a']],
+  ['altrosa', 'Altrosa', ['#f8f0ef', '#a65a68', '#e3a1ad']],
+  ['mint', 'Mint', ['#eef7f3', '#2a7d65', '#7fd1b3']],
+  ['mix', 'Altrosa & Mint', ['#f7f1ee', '#a65a68', '#6fbfa3']],
+];
 const UNITS = ['Gramm', 'Stück', 'Stiele', 'Bund', 'kg'];
 
 /* ---------- Speicher (IndexedDB) ---------- */
@@ -34,11 +40,18 @@ async function openDb() {
 
 async function put(store, item) {
   item.id ||= Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const tx = db.transaction(store, 'readwrite');
-  tx.objectStore(store).put(item);
-  await done(tx);
-  const i = data[store].findIndex(x => x.id === item.id);
-  if (i < 0) data[store].push(item); else data[store][i] = item;
+  // Erst im Speicher, dann auf die Platte: so bauen schnell aufeinanderfolgende Änderungen immer auf dem neuesten Stand auf
+  const list = data[store], i = list.findIndex(x => x.id === item.id), previous = list[i];
+  if (i < 0) list.push(item); else list[i] = item;
+  try {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(item);
+    await done(tx);
+  } catch (err) {
+    const j = list.indexOf(item);
+    if (previous) list[j] = previous; else list.splice(j, 1);
+    throw err;
+  }
   return item;
 }
 
@@ -71,8 +84,12 @@ const details = rows => '<dl>' + rows.filter(r => r[1] || r[1] === 0).map(([k, v
 const empty = text => `<p class="muted">${text}</p>`;
 
 /* ---------- Formulare ---------- */
-function field(f, value) {
+function field(f, value, item = {}) {
   const [name, label, type = 'text', options] = f;
+  if (type === 'range') { // zwei Zahlenfelder nebeneinander: [von, bis]
+    const [to] = [options];
+    return `<fieldset>${label}<div class="pair"><label>von<input type="number" name="${name}" value="${esc(value)}" step="any" min="0" inputmode="decimal"></label><label>bis<input type="number" name="${to}" value="${esc(item[to])}" step="any" min="0" inputmode="decimal"></label></div></fieldset>`;
+  }
   if (type === 'months') {
     return `<fieldset>${label}<div class="months">${MONTHS.map((m, i) =>
       `<label><input type="checkbox" name="${name}" value="${i}" ${(value || []).includes(i) ? 'checked' : ''}>${m}</label>`).join('')}</div></fieldset>`;
@@ -107,7 +124,7 @@ async function shrink(file) {
 function form(title, fields, item, save) {
   $('#title').textContent = title;
   $('#back').hidden = false;
-  $('#view').innerHTML = `<form>${fields.map(f => field(f, item[f[0]])).join('')}<div class="actions"><button>Speichern</button></div></form>`;
+  $('#view').innerHTML = `<form>${fields.map(f => field(f, item[f[0]], item)).join('')}<div class="actions"><button>Speichern</button></div></form>`;
   window.scrollTo(0, 0);
   $('#view form').onsubmit = async e => {
     e.preventDefault();
@@ -116,8 +133,9 @@ function form(title, fields, item, save) {
     try {
       const fd = new FormData(e.target);
       const out = { ...item };
-      for (const [name, , type] of fields) {
-        if (type === 'months') out[name] = fd.getAll(name).map(Number);
+      for (const [name, , type, options] of fields) {
+        if (type === 'range') { out[name] = fd.get(name).trim(); out[options] = fd.get(options).trim(); }
+        else if (type === 'months') out[name] = fd.getAll(name).map(Number);
         else if (type === 'checkbox') out[name] = fd.has(name);
         else if (type === 'photo') { const file = fd.get(name); if (file && file.size) out[name] = await shrink(file); }
         else out[name] = fd.get(name).trim();
@@ -144,9 +162,10 @@ const seedFields = [
   ['expiry', 'Keimfähig bis', 'date'],
   ['indoor', 'Vorziehen im', 'months'],
   ['direct', 'Direktsaat im', 'months'],
+  ['light', 'Standort', 'select', [['', '– nicht angegeben –'], 'Sonnig', 'Halbschatten', 'Schatten']],
+  ['soil', 'Boden'],
   ['depth', 'Saattiefe in cm (0 = Lichtkeimer, nicht bedecken)', 'number'],
-  ['germDays', 'Tage bis zur Keimung – von', 'number'],
-  ['germDaysMax', 'Tage bis zur Keimung – bis', 'number'],
+  ['germDays', 'Tage bis zur Keimung', 'range', 'germDaysMax'],
   ['harvest', 'Ernte / Blüte im', 'months'],
   ['storage', 'Lagerort'],
   ['reorder', 'Nachbestellen', 'checkbox'],
@@ -167,6 +186,8 @@ const plantFields = () => [
   ['germinated', 'Gekeimte Samen', 'number'],
   ['germDate', 'Keimdatum', 'date'],
   ['plantOut', 'Ausgepflanzt am', 'date'],
+  ['plantedCount', 'Anzahl ausgepflanzt', 'number'],
+  ['matureCount', 'Anzahl ausgewachsen (blühen oder tragen)', 'number'],
   ['location', 'Standort'],
   ['failure', 'Grund bei Fehlschlag'],
   ['notes', 'Notizen (auch Schädlinge, Pflege)', 'textarea'],
@@ -188,8 +209,32 @@ const harvestFields = [
 const editSeed = (seed = { category: 'Gemüse', unit: 'Tütchen' }) =>
   form(seed.id ? 'Saatgut bearbeiten' : 'Neues Saatgut', seedFields, seed, async s => go('#saatgut/' + (await put('seeds', s)).id));
 
+// Es können nie mehr Pflanzen in einer späteren Stufe sein als in der davor
+function checkCounts(p) {
+  const steps = [['gesät', p.sown], ['gekeimt', p.germinated], ['ausgepflanzt', p.plantedCount], ['ausgewachsen', p.matureCount]]
+    .filter(([, n]) => n !== '' && n != null).map(([label, n]) => [label, Number(n)]);
+  for (let i = 1; i < steps.length; i++) {
+    if (steps[i][1] > steps[i - 1][1]) throw new Error(`Es können nicht mehr ${steps[i][0]} (${steps[i][1]}) sein als ${steps[i - 1][0]} (${steps[i - 1][1]}).`);
+  }
+}
+
+const EARLY = ['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet'];
+
+// Geerntet werden kann erst, wenn die Pflanze ausgepflanzt ist (und die Anzahl feststeht)
+function harvestBlock(p) {
+  if (EARLY.includes(p.status)) return 'Diese Pflanze ist noch nicht ausgepflanzt. Tippe zuerst auf „Ausgepflanzt“. (Auch Töpfe auf der Fensterbank zählen: Wähle dort als Standort den Topf.)';
+  if (!(Number(p.plantedCount) > 0) && (p.sown || p.germinated)) return 'Trage zuerst ein, wie viele Pflanzen ausgepflanzt sind.';
+  return '';
+}
+
 const editPlant = plant =>
-  form(plant.id ? 'Pflanze bearbeiten' : 'Neue Pflanze', plantFields(), plant, async p => go('#pflanzen/' + (await put('plants', p)).id));
+  form(plant.id ? 'Pflanze bearbeiten' : 'Neue Pflanze', plantFields(), plant, async p => {
+    checkCounts(p);
+    if (['Ausgepflanzt', 'Blüht', 'Erntereif'].includes(p.status) && (p.sown || p.germinated) && !(Number(p.plantedCount) > 0)) {
+      throw new Error('Bei dieser Phase muss „Anzahl ausgepflanzt“ eingetragen sein.');
+    }
+    go('#pflanzen/' + (await put('plants', p)).id);
+  });
 
 const newPlant = (seed) => editPlant({
   name: seed?.name || '', category: seed?.category || 'Gemüse', seedId: seed?.id || '', perennial: seed?.cycle === 'Mehrjährig', status: 'Gesät', sowDate: today(),
@@ -265,9 +310,16 @@ async function paint(areaId, key) {
   await setCell(areaId, key, brush);
 }
 
+const placedCells = (ref, yr) => data.areas.reduce((n, a) => n + Object.values(a.years?.[yr] || {}).filter(v => v === ref).length, 0);
+
 async function setCell(areaId, key, value) {
   const area = byId('areas', areaId);
   const cells = { ...area.years?.[year] };
+  const plant = value.startsWith('p:') && cells[key] !== value ? byId('plants', value.slice(2)) : null;
+  const limit = Number(plant?.plantedCount);
+  if (limit > 0 && placedCells(value, year) >= limit) {
+    throw new Error(`Von „${plant.name}“ sind nur ${limit} ausgepflanzt, und alle ${limit} haben schon ein Feld. Nimm zuerst ein Feld weg oder erhöhe die Anzahl.`);
+  }
   if (value === 'x') delete cells[key]; else cells[key] = value;
   area.years = { ...area.years, [year]: cells };
   await put('areas', area);
@@ -384,6 +436,98 @@ async function searchPlaces(q) {
     || '<p class="muted">Nichts gefunden. Versuche den Ortsnamen oder eine Postleitzahl.</p>';
 }
 
+// Karte mit einem Schnellknopf daneben (Gießen, Gekeimt)
+const actionCard = (p, sub, action, label, text) =>
+  `<div class="card"><a class="grow" href="#pflanzen/${esc(p.id)}">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : `<span>${ICONS[p.category] || ''}</span>`}
+    <div>${esc(p.name)}<small>${esc(sub)}</small></div></a>
+    <button data-action="${action}" data-id="${esc(p.id)}" aria-label="${label}">${text}</button></div>`;
+
+function germinated(plant) {
+  const again = plant.germinated !== '' && plant.germinated != null;
+  form(again ? 'Gekeimte ändern' : 'Gekeimt', [
+    ['germDate', again ? 'Erstes Keimen am' : 'Keimdatum', 'date'],
+    ['germinated', `Wie viele Samen sind ${again ? 'insgesamt ' : ''}gekeimt?${plant.sown ? ` (gesät: ${plant.sown})` : ''}`, 'number'],
+  ], { germDate: plant.germDate || today(), germinated: plant.germinated || '' }, async out => {
+    // Eine spätere Phase (z. B. Pikiert) bleibt erhalten
+    const status = plant.status === 'Gesät' ? 'Gekeimt' : plant.status;
+    const updated = { ...plant, status, germDate: out.germDate, germinated: out.germinated };
+    checkCounts(updated);
+    await put('plants', updated);
+    go(location.hash.startsWith('#pflanzen/') ? location.hash : '#heute');
+  });
+}
+
+let placing = null; // Auswahl im Raster innerhalb des Ausgepflanzt-Formulars
+
+function plantedOut(plant) {
+  const again = plant.plantedCount !== '' && plant.plantedCount != null;
+  const base = plant.germinated || plant.sown;
+  const areas = [...data.areas].sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
+  const ref = 'p:' + plant.id;
+  const yearOf = v => Number(String(v).slice(0, 4)) || new Date().getFullYear();
+  const placedIn = areas.find(a => Object.values(a.years?.[new Date().getFullYear()] || {}).includes(ref));
+  form(again ? 'Ausgepflanzte ändern' : 'Ausgepflanzt', [
+    ['plantOut', again ? 'Erstes Auspflanzen am' : 'Ausgepflanzt am', 'date'],
+    ['plantedCount', `Wie viele Pflanzen sind ${again ? 'insgesamt ' : ''}ausgepflanzt?${base ? ` (höchstens ${base})` : ''}`, 'number'],
+    ['areaId', 'Wohin?', 'select', [['', areas.length ? '– kein Bereich –' : '– noch kein Bereich angelegt –'], ...areas.map(a => [a.id, a.name])]],
+    ['location', 'Oder anderer Standort (ohne Raster)'],
+  ], { plantOut: plant.plantOut || today(), plantedCount: plant.plantedCount || '', areaId: plant.areaId || placedIn?.id || '', location: plant.areaId ? '' : plant.location || '' }, async out => {
+    const area = byId('areas', out.areaId);
+    const yr = yearOf(out.plantOut);
+    // Eine spätere Phase (Blüht, Erntereif …) bleibt erhalten
+    const status = ['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet'].includes(plant.status) ? 'Ausgepflanzt' : plant.status;
+    const updated = { ...plant, status, plantOut: out.plantOut, plantedCount: out.plantedCount, areaId: area ? area.id : '', location: area ? area.name : out.location };
+    checkCounts(updated);
+    const chosen = area ? placing.selected.size : 0;
+    if (chosen && !(Number(out.plantedCount) > 0)) throw new Error('Trage ein, wie viele Pflanzen ausgepflanzt sind.');
+    if (chosen > Number(out.plantedCount)) throw new Error(`Du hast ${chosen} Felder gewählt, aber nur ${out.plantedCount} Pflanzen ausgepflanzt.`);
+    await put('plants', updated);
+    // Raster: alte Plätze dieser Pflanze entfernen, gewählte eintragen
+    for (const a of data.areas) {
+      const cells = { ...a.years?.[yr] };
+      let changed = false;
+      for (const k of Object.keys(cells)) {
+        if (cells[k] === ref && !(a.id === area?.id && placing.selected.has(k))) { delete cells[k]; changed = true; }
+      }
+      if (a.id === area?.id) placing.selected.forEach(k => { if (cells[k] !== ref) { cells[k] = ref; changed = true; } });
+      if (changed) await put('areas', { ...a, years: { ...a.years, [yr]: cells } });
+    }
+    go(location.hash);
+  });
+
+  // Raster direkt unter der Auswahl
+  const select = $('#view [name=areaId]'), dateInput = $('#view [name=plantOut]');
+  select.closest('label').insertAdjacentHTML('afterend', '<div id="plant-grid"></div>');
+  placing = { selected: new Set(), key: '' };
+  const draw = () => {
+    const a = byId('areas', select.value), yr = yearOf(dateInput.value), box = $('#plant-grid');
+    if (!a) { box.innerHTML = ''; placing.key = ''; return; }
+    const cells = a.years?.[yr] || {};
+    if (placing.key !== a.id + yr) { // Bereich oder Jahr gewechselt: Auswahl neu aus dem Plan laden
+      placing.key = a.id + yr;
+      placing.selected = new Set(Object.keys(cells).filter(k => cells[k] === ref));
+    }
+    const { cols, rows } = gridSize(a);
+    let grid = '';
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const k = `${r},${c}`, other = cells[k] !== ref && lookup(cells[k]);
+      const blocked = other && !other.planned;
+      grid += `<button type="button" class="cell ${placing.selected.has(k) ? 'filled mine' : other ? (other.planned ? 'planned' : 'taken') : ''}" data-pcell="${k}" ${blocked ? 'disabled' : ''}>${
+        placing.selected.has(k) ? '✓' : other ? `${ICONS[other.item.category] || ''}<span>${esc(other.item.name)}</span>` : ''}</button>`;
+    }
+    const limit = Number($('#view [name=plantedCount]').value) || 0;
+    box.innerHTML = `<p class="muted">Ein Feld je Pflanze (${esc(a.cell)} × ${esc(a.cell)} cm, ${yr}). Gestrichelte Felder sind nur geplant und werden ersetzt.
+      <b class="${limit && placing.selected.size > limit ? 'warn' : ''}">${placing.selected.size} von ${limit || '?'} Feldern gewählt</b></p><p class="warn" id="grid-msg"></p>
+      <div class="grid-wrap"><div class="grid" style="grid-template-columns:repeat(${cols},minmax(48px,1fr))">${grid}</div></div>`;
+  };
+  placing.redraw = draw;
+  placing.limit = () => Number($('#view [name=plantedCount]').value) || 0;
+  $('#view [name=plantedCount]').addEventListener('input', draw);
+  select.addEventListener('change', draw);
+  dateInput.addEventListener('change', draw);
+  draw();
+}
+
 /* ---------- Ansichten ---------- */
 let filter = 'Alle';
 const chips = () => `<div class="chips">${['Alle', ...CATEGORIES].map(c =>
@@ -392,8 +536,12 @@ const filtered = list => list.filter(x => filter === 'Alle' || x.category === fi
 
 const seedCard = s => card('#saatgut/' + s.id, s.name,
   [s.quantity && `${s.quantity} ${s.unit}`, s.source, s.reorder && 'nachbestellen'].filter(Boolean).join(' · '), s.photo, ICONS[s.category]);
+const stageCounts = p => [
+  ['sown', 'gesät', p.sown], ['germinated', 'gekeimt', p.germinated], ['planted', 'ausgepflanzt', p.plantedCount], ['mature', 'ausgewachsen', p.matureCount],
+].filter(x => x[2] !== '' && x[2] != null);
+const countText = p => { const c = stageCounts(p).filter(x => x[0] !== 'sown').at(-1); return c ? `${c[2]} ${c[1]}${p.sown ? ' von ' + p.sown : ''}` : ''; };
 const plantCard = (p, sub) => card('#pflanzen/' + p.id, p.name,
-  sub || [p.status, p.location, p.health !== 'Gesund' && p.health].filter(Boolean).join(' · '), p.photo, ICONS[p.category]);
+  sub || [p.status, countText(p), p.location, p.health !== 'Gesund' && p.health].filter(Boolean).join(' · '), p.photo, ICONS[p.category]);
 
 const views = {
   heute() {
@@ -408,16 +556,14 @@ const views = {
     const rain = Math.round(recentRain() * 10) / 10;
     if (thirsty.length) {
       sections.push('<h2>Gießen</h2>' + (rain >= 5 ? `<p class="muted">🌧️ In den letzten Tagen fielen ${rain} mm Regen – draußen evtl. nicht nötig.</p>` : '') +
-        thirsty.map(({ p, last }) => `<div class="card"><a class="grow" href="#pflanzen/${esc(p.id)}">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : `<span>${ICONS[p.category] || ''}</span>`}
-          <div>${esc(p.name)}<small>${p.watered ? 'Gegossen vor' : 'Gesät vor'} ${daysAgo(last)} Tagen${p.location ? ' · ' + esc(p.location) : ''}</small></div></a>
-          <button data-action="water" data-id="${esc(p.id)}" aria-label="Gegossen">💧</button></div>`).join(''));
+        thirsty.map(({ p, last }) => actionCard(p, `${p.watered ? 'Gegossen vor' : 'Gesät vor'} ${daysAgo(last)} Tagen${p.location ? ' · ' + p.location : ''}`, 'water', 'Gegossen', '💧')).join(''));
     }
     add('Braucht Aufmerksamkeit', active.filter(p => ['Krank', 'Braucht Aufmerksamkeit'].includes(p.health)).map(p => plantCard(p, p.health)));
     add('Keimung prüfen', active.filter(p => {
       const seed = byId('seeds', p.seedId);
       const days = seed?.germDays || seed?.germDaysMax;
       return p.status === 'Gesät' && days && p.sowDate && addDays(p.sowDate, days) <= t;
-    }).map(p => plantCard(p, 'Gesät am ' + fmt(p.sowDate))));
+    }).map(p => actionCard(p, 'Gesät am ' + fmt(p.sowDate), 'germinated', 'Gekeimt', '🌱 Gekeimt')));
     add('Ernte / Blüte', active.filter(p => {
       if (p.status === 'Erntereif') return true;
       // Erst wenn die Pflanze draußen steht, nicht schon bei frischer Aussaat
@@ -507,7 +653,11 @@ const views = {
   },
 
   backup() {
-    return ['Backup', `<p>Deine Daten liegen nur auf diesem Gerät. Sichere sie regelmäßig, z. B. in „Dateien“ / iCloud Drive.</p>
+    const current = document.documentElement.dataset.theme || '';
+    return ['Mehr', `<h2>Farben</h2><div class="swatches">${THEMES.map(([id, name, colors]) =>
+      `<button class="${id === current ? 'on' : ''}" data-theme="${id}">${name}<i>${colors.map(c => `<b style="background:${c}"></b>`).join('')}</i></button>`).join('')}</div>
+      <p class="muted">Im Dunkelmodus des iPhones wird automatisch die dunkle Variante verwendet.</p>
+      <h2>Backup</h2><p>Deine Daten liegen nur auf diesem Gerät. Sichere sie regelmäßig, z. B. in „Dateien“ / iCloud Drive.</p>
       <div class="actions"><button data-action="export">Backup speichern</button></div>
       <label class="muted">Backup wiederherstellen (ersetzt alle Daten)<input type="file" id="import" accept=".json,application/json"></label>`];
   },
@@ -519,6 +669,7 @@ const views = {
     return [s.name, (s.photo ? `<img class="photo" src="${esc(s.photo)}" alt="">` : '') + (s.hybrid ? '<p class="warn">F1-Hybride: selbst gesammelte Samen sind nicht sortenecht.</p>' : '') +
       details([['Kategorie', s.category], ['Herkunft', s.source], ['Lebenszyklus', s.cycle], ['Händler', s.brand], ['Bestand', s.quantity && `${s.quantity} ${s.unit}`],
         ['Keimfähig bis', fmt(s.expiry)], ['Vorziehen', monthNames(s.indoor)], ['Direktsaat', monthNames(s.direct)],
+        ['Standort', s.light], ['Boden', s.soil],
         ['Saattiefe', s.depth && (Number(s.depth) === 0 ? 'Lichtkeimer (nicht bedecken)' : s.depth.replace('.', ',') + ' cm')],
         ['Keimdauer', dayRange(s.germDays, s.germDaysMax)], ['Ernte / Blüte', monthNames(s.harvest)],
         ['Lagerort', s.storage], ['Notizen', s.notes]]) +
@@ -539,16 +690,20 @@ const views = {
       const key = h.date.slice(0, 4) + '|' + h.unit;
       totals[key] = (totals[key] || 0) + Number(h.quantity || 0);
     });
-    const rate = Number(p.sown) > 0 && p.germinated !== '' && p.germinated != null ? Math.round(p.germinated / p.sown * 100) + ' %' : '';
+    const stages = stageCounts(p);
+    const base = Number(stages[0]?.[2]) || 0;
+    const funnel = stages.length > 1 || stages.length && p.status !== 'Gesät' ? `<h2>Von der Aussaat bis zur Pflanze</h2><div class="funnel">${stages.map(([, label, n]) => {
+      const pct = base ? Math.round(n / base * 100) : 0;
+      return `<div><span>${n} ${label}</span><span class="bar"><i style="width:${Math.min(100, pct)}%"></i></span><span class="pct muted">${base && n !== stages[0][2] ? pct + ' %' : ''}</span></div>`;
+    }).join('')}</div>` : '';
     return [p.name, (p.photo ? `<img class="photo" src="${esc(p.photo)}" alt="">` : '') +
       details([['Phase', p.status], ['Zustand', p.health], ['Kategorie', p.category], ['Mehrjährig', p.perennial ? 'Ja' : ''],
-        ['Anzucht', p.method], ['Gesät / gepflanzt', fmt(p.sowDate)], ['Keimung', fmt(p.germDate)], ['Keimrate', rate],
+        ['Anzucht', p.method], ['Gesät / gepflanzt', fmt(p.sowDate)], ['Keimung', fmt(p.germDate)],
         ['Ausgepflanzt', fmt(p.plantOut)], ['Standort', p.location], ['Gegossen', fmt(p.watered)], ['Gedüngt', fmt(p.fertilised)],
         ['Fehlschlag', p.failure], ['Notizen', p.notes]]) +
-      (seed ? card('#saatgut/' + seed.id, 'Saatgut: ' + seed.name, seed.source, '', '📦') : '') +
-      `<div class="actions"><button data-action="harvest">+ Ernte</button><button data-action="saveSeeds">+ Samen sammeln</button>
-       <button class="secondary" data-action="water">💧 Gegossen</button><button class="secondary" data-action="fertilise">Gedüngt</button>
-       <button class="secondary" data-action="editPlant">Bearbeiten</button><button class="danger" data-action="delPlant">Löschen</button></div>
+      funnel + (seed ? card('#saatgut/' + seed.id, 'Saatgut: ' + seed.name, seed.source, '', '📦') : '') +
+      `<div class="actions">${['Gesät', 'Gekeimt', 'Pikiert'].includes(p.status) ? `<button data-action="germinated">🌱 ${p.germinated ? 'Gekeimte ändern' : 'Gekeimt'}</button>` : ''}${['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet', 'Ausgepflanzt'].includes(p.status) ? `<button data-action="plantedOut">🪴 ${p.plantedCount ? 'Ausgepflanzte ändern' : 'Ausgepflanzt'}</button>` : ''}<button data-action="harvest">+ Ernte</button><button data-action="saveSeeds">+ Samen sammeln</button>
+       <button class="secondary" data-action="water">💧 Gegossen</button><button class="secondary" data-action="fertilise">Gedüngt</button></div>
        <h2>Ernten</h2>` +
       Object.entries(totals).sort().reverse().map(([key, sum]) => {
         const [year, unit] = key.split('|');
@@ -557,11 +712,13 @@ const views = {
       (harvests.map(h => card('#ernte/' + h.id, `${fmt(h.date)}: ${h.quantity} ${h.unit}`,
         [h.quality, h.use, h.stemLength && h.stemLength + ' cm', h.vaseDays && h.vaseDays + ' Tage Vase', h.notes].filter(Boolean).join(' · '), h.photo, '🧺')).join('') || empty('Noch keine Ernte.')) +
       '<h2>Gesammelte Samen</h2>' +
-      (saves.map(s => card('#saatgut/' + s.seedId, `${fmt(s.date)}: ${s.quantity} ${s.unit}`, s.notes, '', '♻️')).join('') || empty('Noch keine.'))];
+      (saves.map(s => card('#saatgut/' + s.seedId, `${fmt(s.date)}: ${s.quantity} ${s.unit}`, s.notes, '', '♻️')).join('') || empty('Noch keine.')) +
+      '<div class="actions"><button class="secondary" data-action="editPlant">Bearbeiten</button><button class="danger" data-action="delPlant">Löschen</button></div>'];
   },
 };
 
 function render() {
+  placing = null;
   if (!ready) return; // sonst ließen sich Formulare öffnen, die nicht speichern können
   const [page = 'heute', id] = location.hash.slice(1).split('/');
   if (page === 'ernte') {
@@ -612,14 +769,23 @@ async function importBackup(file) {
   go('#heute');
 }
 
+function guardedHarvest(plant, next) {
+  const message = harvestBlock(plant);
+  if (!message) return next(plant);
+  alert(message);
+  if (!EARLY.includes(plant.status)) plantedOut(plant); // es fehlt nur die Anzahl
+}
+
 const actions = {
   newSeed: () => editSeed(),
   newPlant: () => newPlant(),
   editSeed: id => editSeed(byId('seeds', id)),
   sow: id => newPlant(byId('seeds', id)),
   editPlant: id => editPlant(byId('plants', id)),
-  harvest: id => editHarvest(byId('plants', id)),
-  saveSeeds: id => saveSeeds(byId('plants', id)),
+  harvest: id => guardedHarvest(byId('plants', id), editHarvest),
+  saveSeeds: id => guardedHarvest(byId('plants', id), saveSeeds),
+  germinated: id => germinated(byId('plants', id)),
+  plantedOut: id => plantedOut(byId('plants', id)),
   water: async id => { await put('plants', { ...byId('plants', id), watered: today() }); render(); },
   fertilise: async id => { await put('plants', { ...byId('plants', id), fertilised: today() }); render(); },
   delSeed: async id => { if (confirm('Saatgut löschen?')) { await remove('seeds', id); go('#saatgut'); } },
@@ -651,7 +817,22 @@ document.addEventListener('click', async e => {
     if (link && link.hash === location.hash) render();
     return;
   }
-  if (button.dataset.place) {
+  if (button.dataset.theme !== undefined) {
+    document.documentElement.dataset.theme = button.dataset.theme;
+    try { localStorage.setItem('garten-farbe', button.dataset.theme); } catch {}
+    render();
+  } else if (button.dataset.pcell && placing) {
+    const k = button.dataset.pcell, limit = placing.limit();
+    let message = '';
+    if (placing.selected.has(k)) placing.selected.delete(k);
+    else if (!limit) message = 'Trage zuerst oben ein, wie viele Pflanzen ausgepflanzt sind.';
+    else if (placing.selected.size >= limit) message = `Es sind nur ${limit} Pflanzen ausgepflanzt, mehr Felder gehen nicht. Erhöhe oben die Anzahl oder nimm ein Feld weg.`;
+    else placing.selected.add(k);
+    const left = $('#plant-grid .grid-wrap').scrollLeft;
+    placing.redraw();
+    $('#plant-grid .grid-wrap').scrollLeft = left;
+    $('#grid-msg').textContent = message;
+  } else if (button.dataset.place) {
     const p = placeResults[button.dataset.place];
     await put('settings', { id: 'garden', name: [p.name, p.admin1].filter(Boolean).join(', '), lat: p.latitude, lon: p.longitude });
     go('#heute');
