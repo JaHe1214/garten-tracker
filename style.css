@@ -32,3 +32,24 @@ fieldset { border:0; padding:0; margin:12px 0; color:var(--muted); font-size:14p
 dl { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; background:var(--card); padding:12px; border-radius:12px; }
 dt { color:var(--muted); } dd { margin:0; overflow-wrap:anywhere; }
 .photo { width:100%; border-radius:12px; margin-top:8px; }
+.grid-wrap { overflow-x:auto; padding-bottom:8px; }
+.grid { display:grid; gap:3px; }
+button.cell { aspect-ratio:1; min-width:0; padding:2px; overflow:hidden; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:6px; font-size:18px; line-height:1.1; }
+button.cell span { display:block; font-size:9px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+button.cell.filled { border:2px solid var(--accent); }
+button.cell.planned { border:2px dashed var(--muted); }
+dialog { width:min(92vw,420px); max-height:80vh; overflow-y:auto; border:1px solid var(--line); border-radius:16px; background:var(--bg); color:var(--text); }
+dialog::backdrop { background:rgba(0,0,0,.4); }
+dialog button, dialog .btn { display:block; width:100%; margin-top:8px; text-align:left; text-decoration:none; }
+dialog h2:first-child { margin-top:0; }
+.card .grow { flex:1; min-width:0; display:flex; gap:12px; align-items:center; color:inherit; text-decoration:none; }
+.card .grow img { width:56px; height:56px; object-fit:cover; border-radius:8px; }
+.weather { background:var(--card); border-radius:14px; padding:12px; margin:8px 0; }
+.weather .now { display:flex; gap:12px; align-items:center; } .weather .now > span { font-size:42px; }
+.weather .now b { font-size:26px; } .weather small { display:block; } .weather a { color:var(--accent); }
+.weather .hint { margin:8px 0 0; padding:8px 10px; border-radius:8px; background:var(--bg); color:var(--warn); font-size:15px; }
+.days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; text-align:center; font-size:13px; margin-top:10px; }
+.tiles { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.tile { background:var(--card); border-radius:12px; padding:12px; color:inherit; text-decoration:none; }
+.tile b { display:block; font-size:30px; color:var(--accent); } .tile small { display:block; color:var(--muted); font-size:13px; }
+#places button { display:block; width:100%; margin-top:8px; text-align:left; }

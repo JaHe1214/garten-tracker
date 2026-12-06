@@ -7,9 +7,10 @@ const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 
 const UNITS = ['Gramm', 'Stück', 'Stiele', 'Bund', 'kg'];
 
 /* ---------- Speicher (IndexedDB) ---------- */
-const STORES = ['seeds', 'plants', 'harvests', 'saves'];
-const data = { seeds: [], plants: [], harvests: [], saves: [] };
+const STORES = ['seeds', 'plants', 'harvests', 'saves', 'areas', 'settings'];
+const data = { seeds: [], plants: [], harvests: [], saves: [], areas: [], settings: [] };
 let db;
+let ready = false;
 
 const done = tx => new Promise((ok, fail) => {
   tx.oncomplete = () => ok();
@@ -17,9 +18,15 @@ const done = tx => new Promise((ok, fail) => {
 });
 
 async function openDb() {
-  const req = indexedDB.open('garten', 1);
-  req.onupgradeneeded = () => STORES.forEach(s => req.result.createObjectStore(s, { keyPath: 'id' }));
+  const req = indexedDB.open('garten', 3);
+  req.onupgradeneeded = () => STORES.filter(s => !req.result.objectStoreNames.contains(s))
+    .forEach(s => req.result.createObjectStore(s, { keyPath: 'id' }));
+  req.onblocked = () => {
+    $('#view').textContent = 'Bitte schließe alle anderen Tabs und Fenster mit der Garten-App. Danach geht es hier automatisch weiter.';
+  };
   db = await new Promise((ok, fail) => { req.onsuccess = () => ok(req.result); req.onerror = () => fail(req.error); });
+  // Eine neuere App-Version in einem anderen Tab darf nicht blockiert werden
+  db.onversionchange = () => { db.close(); location.reload(); };
   const tx = db.transaction(STORES);
   STORES.forEach(s => { const r = tx.objectStore(s).getAll(); r.onsuccess = () => { data[s] = r.result; }; });
   await done(tx);
@@ -140,8 +147,7 @@ const seedFields = [
   ['depth', 'Saattiefe in cm (0 = Lichtkeimer, nicht bedecken)', 'number'],
   ['germDays', 'Tage bis zur Keimung – von', 'number'],
   ['germDaysMax', 'Tage bis zur Keimung – bis', 'number'],
-  ['harvestDays', 'Tage von Aussaat bis Ernte – von', 'number'],
-  ['harvestDaysMax', 'Tage von Aussaat bis Ernte – bis', 'number'],
+  ['harvest', 'Ernte / Blüte im', 'months'],
   ['storage', 'Lagerort'],
   ['reorder', 'Nachbestellen', 'checkbox'],
   ['notes', 'Notizen', 'textarea'],
@@ -221,6 +227,163 @@ function saveSeeds(plant) {
   });
 }
 
+/* ---------- Beetplan ---------- */
+const AREA_TYPES = ['Beet', 'Hochbeet', 'Vorsaat / Fensterbank', 'Gewächshaus', 'Töpfe / Kübel'];
+const AREA_ICONS = { 'Beet': '🌷', 'Hochbeet': '🪵', 'Vorsaat / Fensterbank': '🪟', 'Gewächshaus': '🏡', 'Töpfe / Kübel': '🪴' };
+let year = new Date().getFullYear();
+let brush = ''; // 'p:<id>' Pflanze, 's:<id>' geplante Sorte, 'x' leeren, '' nur ansehen
+
+const gridSize = a => {
+  const count = side => Math.min(40, Math.max(1, Math.round(side / a.cell) || 1));
+  return { cols: count(a.width), rows: count(a.length) };
+};
+
+function lookup(ref) {
+  if (!ref) return null;
+  const [kind, id] = ref.split(':');
+  const item = byId(kind === 'p' ? 'plants' : 'seeds', id);
+  return item && { item, planned: kind === 's', href: (kind === 'p' ? '#pflanzen/' : '#saatgut/') + id };
+}
+
+const editArea = (area = { type: 'Hochbeet', width: '100', length: '200', cell: '25' }) =>
+  form(area.id ? 'Bereich bearbeiten' : 'Neuer Bereich', [
+    ['name', 'Name (z. B. Hochbeet 1)'],
+    ['type', 'Art', 'select', AREA_TYPES],
+    ['width', 'Breite in cm (im Raster nach rechts)', 'number'],
+    ['length', 'Länge in cm (im Raster nach unten)', 'number'],
+    ['cell', 'Größe eines Feldes in cm', 'number'],
+    ['notes', 'Notizen', 'textarea'],
+  ], area, async a => {
+    if (!(a.width > 0 && a.length > 0 && a.cell > 0)) throw new Error('Bitte Breite, Länge und Feldgröße angeben.');
+    go('#beete/' + (await put('areas', a)).id);
+  });
+
+async function paint(areaId, key) {
+  const area = byId('areas', areaId);
+  const cells = { ...area.years?.[year] };
+  if (!brush) return pickCell(areaId, key, cells[key]);
+  await setCell(areaId, key, brush);
+}
+
+async function setCell(areaId, key, value) {
+  const area = byId('areas', areaId);
+  const cells = { ...area.years?.[year] };
+  if (value === 'x') delete cells[key]; else cells[key] = value;
+  area.years = { ...area.years, [year]: cells };
+  await put('areas', area);
+  const left = $('.grid-wrap').scrollLeft, top = window.scrollY;
+  render();
+  $('.grid-wrap').scrollLeft = left;
+  window.scrollTo(0, top);
+}
+
+// Auswahlfenster für ein einzelnes Feld
+function pickCell(areaId, key, current) {
+  const sorted = list => [...list].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const item = (value, text) => `<button class="secondary" data-pick="${esc(value)}">${esc(text)}</button>`;
+  const group = (title, entries) => entries.length ? `<h2>${title}</h2>${entries.join('')}` : '';
+  const hit = lookup(current);
+  const dialog = document.createElement('dialog');
+  dialog.innerHTML = `<h2>${hit ? esc(hit.item.name) : 'Was kommt in dieses Feld?'}</h2>` +
+    (hit ? `<a class="btn" href="${esc(hit.href)}">Eintrag öffnen</a>${item('x', 'Feld leeren')}` : '') +
+    group('Aus dem Saatgut (geplant)', sorted(data.seeds).map(s => item('s:' + s.id, `${ICONS[s.category] || ''} ${s.name}`))) +
+    group('Gesät / gepflanzt', sorted(data.plants.filter(isActive)).map(p => item('p:' + p.id, `${ICONS[p.category] || ''} ${p.name} (${p.status})`))) +
+    (data.seeds.length || data.plants.some(isActive) ? '' : empty('Lege zuerst unter „Saatgut“ oder „Pflanzen“ etwas an.')) +
+    '<button data-pick="">Abbrechen</button>';
+  dialog.onclick = async e => {
+    if (e.target === dialog || e.target.closest('a')) return dialog.close();
+    const button = e.target.closest('[data-pick]');
+    if (!button) return;
+    dialog.close();
+    if (!button.dataset.pick) return;
+    try { await setCell(areaId, key, button.dataset.pick); }
+    catch (err) { alert('Das hat nicht geklappt: ' + err.message); }
+  };
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/* ---------- Wetter (Open-Meteo, nur Koordinaten werden gesendet) ---------- */
+const garden = () => byId('settings', 'garden');
+const WEATHER_KEY = 'garten-wetter';
+const WEATHER_CODES = [
+  [0, '☀️', 'Klar'], [2, '🌤️', 'Heiter'], [3, '☁️', 'Bedeckt'], [48, '🌫️', 'Nebel'], [57, '🌦️', 'Nieselregen'],
+  [67, '🌧️', 'Regen'], [77, '🌨️', 'Schnee'], [82, '🌦️', 'Schauer'], [86, '🌨️', 'Schneeschauer'], [99, '⛈️', 'Gewitter'],
+];
+const weatherIcon = code => WEATHER_CODES.find(([max]) => code <= max) || WEATHER_CODES.at(-1);
+
+function readWeather(g) {
+  try {
+    const c = JSON.parse(localStorage.getItem(WEATHER_KEY));
+    return c && c.lat === g.lat && c.lon === g.lon && c.data?.daily ? c : null;
+  } catch { return null; }
+}
+
+const sum = (list, from, to) => list.slice(Math.max(0, from), to + 1).reduce((a, b) => a + (b || 0), 0);
+
+// Regen der letzten zwei Tage samt heute (aus dem zwischengespeicherten Wetter)
+function recentRain() {
+  const g = garden(), c = g && readWeather(g);
+  const i = c?.data.daily.time.indexOf(today());
+  return i >= 0 ? sum(c.data.daily.precipitation_sum, i - 2, i) : 0;
+}
+
+function weatherHtml(g, w, at) {
+  const d = w.daily, i = d.time.indexOf(today());
+  if (i < 0) return '<p class="muted">Das Wetter ist veraltet. Bitte mit Internet neu laden.</p>';
+  const [, icon, text] = weatherIcon(w.current.weather_code);
+  const next3 = (key, fn) => fn(...d[key].slice(i, i + 3));
+  const min = next3('temperature_2m_min', Math.min), max = next3('temperature_2m_max', Math.max);
+  const rainAhead = sum(d.precipitation_sum, i, i + 2), rainBefore = sum(d.precipitation_sum, i - 2, i - 1);
+  const hints = [];
+  if (min <= 2) hints.push(`❄️ Frost oder Bodenfrost möglich (tiefster Wert ${Math.round(min)}°) – empfindliche Pflanzen schützen.`);
+  if (max >= 30) hints.push(`🥵 Sehr heiß (bis ${Math.round(max)}°) – Töpfe und Jungpflanzen im Blick behalten.`);
+  if (rainBefore + rainAhead < 2 && d.temperature_2m_max[i] >= 20) hints.push('💧 Seit Tagen kaum Regen und keiner in Sicht – gießen.');
+  const days = d.time.slice(i, i + 7).map((t, k) => {
+    const j = i + k, day = k ? new Date(t + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short' }) : 'Heute';
+    return `<div><b>${day}</b><br>${weatherIcon(d.weather_code[j])[1]}<br>${Math.round(d.temperature_2m_max[j])}° <span class="muted">${Math.round(d.temperature_2m_min[j])}°</span><br><small class="muted">${d.precipitation_sum[j] >= 0.5 ? Math.round(d.precipitation_sum[j] * 10) / 10 + ' mm' : '–'}</small></div>`;
+  }).join('');
+  const time = new Date(at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  return `<div class="weather"><div class="now"><span>${icon}</span><div><b>${Math.round(w.current.temperature_2m)}°</b> ${text}
+    <small class="muted">${esc(g.name)} · Stand ${time} · <a href="#ort">Ort ändern</a></small></div></div>
+    ${hints.map(h => `<p class="hint">${h}</p>`).join('')}<div class="days">${days}</div></div>`;
+}
+
+async function loadWeather() {
+  const box = () => $('#weather'), g = garden();
+  if (!box()) return;
+  if (!g) { box().innerHTML = '<a class="card" href="#ort">📍<div>Standort des Gartens festlegen<small>Für Wetter und Vorhersage</small></div></a>'; return; }
+  const cached = readWeather(g);
+  if (cached) box().innerHTML = weatherHtml(g, cached.data, cached.at);
+  if (cached && Date.now() - cached.at < 30 * 60e3) return;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${g.lat}&longitude=${g.lon}&current=temperature_2m,weather_code`
+    + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum&past_days=3&forecast_days=7&timezone=auto';
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 8000);
+  try {
+    const res = await fetch(url, { signal: abort.signal });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    const entry = { lat: g.lat, lon: g.lon, at: Date.now(), data };
+    try { localStorage.setItem(WEATHER_KEY, JSON.stringify(entry)); } catch {}
+    if (box()) box().innerHTML = weatherHtml(g, data, entry.at);
+    if (!cached && location.hash.slice(1).split('/')[0] in { '': 1, heute: 1 }) render(); // Gießen-Hinweis mit Regen aktualisieren
+  } catch {
+    if (!cached && box()) box().innerHTML = '<p class="muted">Das Wetter konnte nicht geladen werden (keine Verbindung?).</p>';
+  } finally { clearTimeout(timer); }
+}
+
+let placeResults = [];
+async function searchPlaces(q) {
+  const res = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=de&format=json`);
+  if (!res.ok) throw new Error('Suche nicht erreichbar');
+  placeResults = (await res.json()).results || [];
+  $('#places').innerHTML = placeResults.map((p, i) =>
+    `<button class="secondary" data-place="${i}">${esc([p.name, p.admin1, p.country].filter(Boolean).join(', '))}</button>`).join('')
+    || '<p class="muted">Nichts gefunden. Versuche den Ortsnamen oder eine Postleitzahl.</p>';
+}
+
 /* ---------- Ansichten ---------- */
 let filter = 'Alle';
 const chips = () => `<div class="chips">${['Alle', ...CATEGORIES].map(c =>
@@ -238,23 +401,55 @@ const views = {
     const sections = [];
     const add = (title, items) => { if (items.length) sections.push(`<h2>${title}</h2>${items.join('')}`); };
     const active = data.plants.filter(isActive);
+    const daysAgo = d => Math.round((new Date(t + 'T12:00') - new Date(d + 'T12:00')) / 864e5);
+
+    const thirsty = active.map(p => ({ p, last: p.watered || p.sowDate })).filter(x => x.last && daysAgo(x.last) >= 3)
+      .sort((x, y) => x.last.localeCompare(y.last));
+    const rain = Math.round(recentRain() * 10) / 10;
+    if (thirsty.length) {
+      sections.push('<h2>Gießen</h2>' + (rain >= 5 ? `<p class="muted">🌧️ In den letzten Tagen fielen ${rain} mm Regen – draußen evtl. nicht nötig.</p>` : '') +
+        thirsty.map(({ p, last }) => `<div class="card"><a class="grow" href="#pflanzen/${esc(p.id)}">${p.photo ? `<img src="${esc(p.photo)}" alt="">` : `<span>${ICONS[p.category] || ''}</span>`}
+          <div>${esc(p.name)}<small>${p.watered ? 'Gegossen vor' : 'Gesät vor'} ${daysAgo(last)} Tagen${p.location ? ' · ' + esc(p.location) : ''}</small></div></a>
+          <button data-action="water" data-id="${esc(p.id)}" aria-label="Gegossen">💧</button></div>`).join(''));
+    }
     add('Braucht Aufmerksamkeit', active.filter(p => ['Krank', 'Braucht Aufmerksamkeit'].includes(p.health)).map(p => plantCard(p, p.health)));
     add('Keimung prüfen', active.filter(p => {
       const seed = byId('seeds', p.seedId);
       const days = seed?.germDays || seed?.germDaysMax;
       return p.status === 'Gesät' && days && p.sowDate && addDays(p.sowDate, days) <= t;
     }).map(p => plantCard(p, 'Gesät am ' + fmt(p.sowDate))));
-    add('Ernte möglich', active.filter(p => {
+    add('Ernte / Blüte', active.filter(p => {
       if (p.status === 'Erntereif') return true;
-      const seed = byId('seeds', p.seedId);
-      const days = seed?.harvestDays || seed?.harvestDaysMax;
-      return !p.perennial && days && p.sowDate && addDays(p.sowDate, days) <= t;
+      // Erst wenn die Pflanze draußen steht, nicht schon bei frischer Aussaat
+      const outside = ['Ausgepflanzt', 'Blüht'].includes(p.status) || (p.method === 'Direktsaat' && p.status === 'Gekeimt');
+      return outside && byId('seeds', p.seedId)?.harvest?.includes(month);
     }).map(p => plantCard(p)));
     add('Jetzt vorziehen', data.seeds.filter(s => s.indoor?.includes(month)).map(seedCard));
     add('Jetzt direkt säen', data.seeds.filter(s => s.direct?.includes(month)).map(seedCard));
     add('Nachbestellen oder bald abgelaufen', data.seeds.filter(s => s.reorder || (s.expiry && s.expiry <= addDays(t, 60))).map(seedCard));
-    return ['Heute', sections.join('') || empty(data.seeds.length || data.plants.length
-      ? 'Gerade steht nichts an.' : 'Willkommen! Lege zuerst unter „Saatgut“ deine Samen an.')];
+
+    const y = String(now.getFullYear());
+    const perCategory = CATEGORIES.map(c => [c, active.filter(p => p.category === c).length]).filter(x => x[1]);
+    const yield_ = {};
+    const harvestsThisYear = data.harvests.filter(h => h.date?.startsWith(y));
+    harvestsThisYear.forEach(h => { yield_[h.unit] = (yield_[h.unit] || 0) + Number(h.quantity || 0); });
+    const savedThisYear = data.saves.filter(x => x.date?.startsWith(y));
+    const overview = (data.plants.length || harvestsThisYear.length) ? `<h2>Überblick</h2><div class="tiles">
+      <a class="tile" href="#pflanzen"><b>${active.length}</b>Pflanzen wachsen<small>${perCategory.map(([c, n]) => `${ICONS[c]} ${n}`).join(' · ') || '&nbsp;'}</small></a>
+      <div class="tile"><b>${harvestsThisYear.length}</b>Ernten ${y}<small>${Object.entries(yield_).map(([u, n]) => `${Math.round(n * 100) / 100} ${esc(u)}`).join(' · ') || '&nbsp;'}</small></div>
+      ${savedThisYear.length ? `<div class="tile"><b>${savedThisYear.length}</b>Mal Samen gesammelt<small>${y}</small></div>` : ''}
+      <a class="tile" href="#saatgut"><b>${data.seeds.length}</b>Sorten im Saatgut<small>&nbsp;</small></a></div>` : '';
+
+    return ['Heute', '<div id="weather"></div>' + overview + (sections.join('') ||
+      empty(data.seeds.length || data.plants.length ? 'Gerade steht nichts an.' : 'Willkommen! Lege zuerst unter „Saatgut“ deine Samen an.'))];
+  },
+
+  ort() {
+    const g = garden();
+    return ['Standort des Gartens', `<p class="muted">Für Wetter und Vorhersage. Es werden nur die Koordinaten des Ortes an Open-Meteo gesendet, keine Gartendaten.</p>
+      ${g ? `<p>Aktuell: <b>${esc(g.name)}</b></p>` : ''}
+      <form id="place-form"><label>Ort oder Postleitzahl<input name="q" required autocomplete="off"></label><button>Suchen</button></form>
+      <div id="places"></div>`];
   },
 
   saatgut() {
@@ -268,6 +463,47 @@ const views = {
     return ['Pflanzen', `<div class="actions"><button data-action="newPlant">+ Pflanze</button></div>${chips()}` +
       (list.filter(isActive).map(p => plantCard(p)).join('') || empty('Keine aktiven Pflanzen.')) +
       (old.length ? '<h2>Abgeschlossen</h2>' + old.map(p => plantCard(p)).join('') : '')];
+  },
+
+  beete() {
+    return ['Beetplan', '<div class="actions"><button data-action="newArea">+ Bereich</button></div>' +
+      ([...data.areas].sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }))
+        .map(a => card('#beete/' + a.id, a.name, `${a.type} · ${a.width} × ${a.length} cm`, '', AREA_ICONS[a.type])).join('') ||
+        empty('Lege zuerst einen Bereich an, z. B. „Fensterbank“ oder „Hochbeet 1“.'))];
+  },
+
+  area(id) {
+    const a = byId('areas', id);
+    if (!a) return null;
+    const { cols, rows } = gridSize(a);
+    const cells = a.years?.[year] || {};
+    const now = new Date().getFullYear();
+    const years = [...new Set([now - 1, now, now + 1, year, ...Object.keys(a.years || {}).map(Number)])].sort();
+    const option = (value, text) => `<option value="${esc(value)}" ${value === brush ? 'selected' : ''}>${esc(text)}</option>`;
+    const sorted = list => [...list].sort((x, y) => x.name.localeCompare(y.name, 'de'));
+    const used = new Map();
+    let grid = '';
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const ref = cells[`${r},${c}`];
+        const hit = lookup(ref);
+        if (hit) used.set(ref, (used.get(ref) || 0) + 1);
+        grid += `<button class="cell ${hit ? (hit.planned ? 'planned' : 'filled') : ''}" data-cell="${r},${c}">${
+          hit ? `${ICONS[hit.item.category] || ''}<span>${esc(hit.item.name)}</span>` : ''}</button>`;
+      }
+    }
+    return [a.name, `<label class="muted">Jahr<select id="year">${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+      <label class="muted">Mehrere Felder auf einmal füllen<select id="brush">${option('', '– aus (jedes Feld einzeln wählen) –')}${option('x', 'Feld leeren')}
+        <optgroup label="Gesät / gepflanzt">${sorted(data.plants.filter(isActive)).map(p => option('p:' + p.id, `${p.name} (${p.status}${p.sowDate ? ', ' + fmt(p.sowDate) : ''})`)).join('')}</optgroup>
+        <optgroup label="Nur geplant (aus Saatgut)">${sorted(data.seeds).map(s => option('s:' + s.id, s.name)).join('')}</optgroup></select></label>
+      <p class="muted">1 Feld = ${esc(a.cell)} × ${esc(a.cell)} cm · gestrichelt = nur geplant</p>
+      <div class="grid-wrap"><div class="grid" style="grid-template-columns:repeat(${cols},minmax(48px,1fr))">${grid}</div></div>` +
+      (used.size ? `<h2>In diesem Bereich ${year}</h2>` + [...used].map(([ref, n]) => {
+        const hit = lookup(ref);
+        return card(hit.href, hit.item.name, `${n} ${n === 1 ? 'Feld' : 'Felder'} · ${hit.planned ? 'geplant' : hit.item.status}`, hit.item.photo, ICONS[hit.item.category]);
+      }).join('') : '') +
+      (a.notes ? details([['Notizen', a.notes]]) : '') +
+      '<div class="actions"><button class="secondary" data-action="editArea">Bereich bearbeiten</button><button class="danger" data-action="delArea">Löschen</button></div>'];
   },
 
   backup() {
@@ -284,7 +520,7 @@ const views = {
       details([['Kategorie', s.category], ['Herkunft', s.source], ['Lebenszyklus', s.cycle], ['Händler', s.brand], ['Bestand', s.quantity && `${s.quantity} ${s.unit}`],
         ['Keimfähig bis', fmt(s.expiry)], ['Vorziehen', monthNames(s.indoor)], ['Direktsaat', monthNames(s.direct)],
         ['Saattiefe', s.depth && (Number(s.depth) === 0 ? 'Lichtkeimer (nicht bedecken)' : s.depth.replace('.', ',') + ' cm')],
-        ['Keimdauer', dayRange(s.germDays, s.germDaysMax)], ['Bis zur Ernte', dayRange(s.harvestDays, s.harvestDaysMax)],
+        ['Keimdauer', dayRange(s.germDays, s.germDaysMax)], ['Ernte / Blüte', monthNames(s.harvest)],
         ['Lagerort', s.storage], ['Notizen', s.notes]]) +
       `<div class="actions"><button data-action="sow">Aussäen</button><button class="secondary" data-action="editSeed">Bearbeiten</button>
        <button class="danger" data-action="delSeed">Löschen</button></div>` +
@@ -326,6 +562,7 @@ const views = {
 };
 
 function render() {
+  if (!ready) return; // sonst ließen sich Formulare öffnen, die nicht speichern können
   const [page = 'heute', id] = location.hash.slice(1).split('/');
   if (page === 'ernte') {
     const h = byId('harvests', id);
@@ -334,13 +571,14 @@ function render() {
     $('#view').insertAdjacentHTML('beforeend', '<button class="danger" data-action="delHarvest">Ernte löschen</button>');
     return;
   }
-  const name = id ? { saatgut: 'seed', pflanzen: 'plant' }[page] : page;
+  const name = id ? { saatgut: 'seed', pflanzen: 'plant', beete: 'area' }[page] : page;
   const result = (views[name] || views.heute)(id);
   if (!result) return go('#' + page);
   $('#title').textContent = result[0];
   $('#view').innerHTML = result[1];
-  $('#back').hidden = !id;
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.hash === '#' + (views[page] ? page : 'heute')));
+  $('#back').hidden = !id && page !== 'ort';
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.hash === '#' + (views[page] && page !== 'ort' ? page : 'heute')));
+  if (name === 'heute') loadWeather();
   window.scrollTo(0, 0);
 }
 
@@ -360,6 +598,8 @@ async function exportBackup() {
 
 async function importBackup(file) {
   const backup = JSON.parse(await file.text());
+  backup.areas ??= [];
+  backup.settings ??= [];
   if (backup.app !== 'garten' || !STORES.every(s => Array.isArray(backup[s]))) throw new Error('Das ist kein Garten-Backup.');
   if (!confirm('Alle aktuellen Daten durch das Backup ersetzen?')) return;
   const tx = db.transaction(STORES, 'readwrite'); // eine Transaktion: alles oder nichts
@@ -397,6 +637,9 @@ const actions = {
     await remove('harvests', id);
     go('#pflanzen/' + plantId);
   },
+  newArea: () => editArea(),
+  editArea: id => editArea(byId('areas', id)),
+  delArea: async id => { if (confirm('Bereich samt Beetplänen aller Jahre löschen?')) { await remove('areas', id); go('#beete'); } },
   export: exportBackup,
 };
 
@@ -408,20 +651,37 @@ document.addEventListener('click', async e => {
     if (link && link.hash === location.hash) render();
     return;
   }
-  if (button.dataset.filter) { filter = button.dataset.filter; render(); }
+  if (button.dataset.place) {
+    const p = placeResults[button.dataset.place];
+    await put('settings', { id: 'garden', name: [p.name, p.admin1].filter(Boolean).join(', '), lat: p.latitude, lon: p.longitude });
+    go('#heute');
+  } else if (button.dataset.cell) {
+    try { await paint(location.hash.split('/')[1], button.dataset.cell); }
+    catch (err) { alert('Das hat nicht geklappt: ' + err.message); }
+  } else if (button.dataset.filter) { filter = button.dataset.filter; render(); }
   else if (button.id === 'back') {
     // Aus einem Formular zurück zur Ansicht, sonst eine Ebene höher
     const [page, id] = location.hash.slice(1).split('/');
-    if ($('#view form') && page !== 'ernte') render();
+    if (page === 'ort') go('#heute');
+    else if ($('#view form') && page !== 'ernte') render();
     else if (page === 'ernte') go('#pflanzen/' + byId('harvests', id).plantId);
     else go('#' + page);
   } else if (button.dataset.action) {
-    try { await actions[button.dataset.action](location.hash.split('/')[1]); }
+    try { await actions[button.dataset.action](button.dataset.id || location.hash.split('/')[1]); }
     catch (err) { alert('Das hat nicht geklappt: ' + err.message); }
   }
 });
 
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'place-form') return;
+  e.preventDefault();
+  try { await searchPlaces(new FormData(e.target).get('q').trim()); }
+  catch (err) { $('#places').textContent = 'Die Suche hat nicht geklappt: ' + err.message + ' (Internet nötig).'; }
+});
+
 document.addEventListener('change', async e => {
+  if (e.target.id === 'brush') { brush = e.target.value; return; }
+  if (e.target.id === 'year') { year = Number(e.target.value); render(); return; }
   if (e.target.id !== 'import' || !e.target.files[0]) return;
   try { await importBackup(e.target.files[0]); }
   catch (err) { alert('Wiederherstellen fehlgeschlagen: ' + err.message); }
@@ -431,6 +691,7 @@ document.addEventListener('change', async e => {
 window.addEventListener('hashchange', render);
 
 openDb().then(() => {
+  ready = true;
   render();
   navigator.storage?.persist?.();
   navigator.serviceWorker?.register('sw.js');
