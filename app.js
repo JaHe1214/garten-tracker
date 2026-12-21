@@ -1,7 +1,8 @@
 'use strict';
 
-const CATEGORIES = ['Schnittblume', 'Gemüse', 'Kräuter', 'Obst'];
-const ICONS = { 'Schnittblume': '💐', 'Gemüse': '🥕', 'Kräuter': '🌿', 'Obst': '🍓' };
+const CATEGORIES = ['Schnittblume', 'Gemüse', 'Kräuter', 'Obst', 'Strauch', 'Baum'];
+const WOODY = ['Strauch', 'Baum'];
+const ICONS = { 'Schnittblume': '💐', 'Gemüse': '🥕', 'Kräuter': '🌿', 'Obst': '🍓', 'Strauch': '🍃', 'Baum': '🌳' };
 const STATUS = ['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet', 'Ausgepflanzt', 'Blüht', 'Erntereif', 'Abgeschlossen', 'Fehlgeschlagen'];
 const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
 const THEMES = [
@@ -13,8 +14,8 @@ const THEMES = [
 const UNITS = ['Gramm', 'Stück', 'Stiele', 'Bund', 'kg'];
 
 /* ---------- Speicher (IndexedDB) ---------- */
-const STORES = ['seeds', 'plants', 'harvests', 'saves', 'areas', 'settings'];
-const data = { seeds: [], plants: [], harvests: [], saves: [], areas: [], settings: [] };
+const STORES = ['seeds', 'plants', 'harvests', 'saves', 'areas', 'settings', 'tasks', 'events'];
+const data = { seeds: [], plants: [], harvests: [], saves: [], areas: [], settings: [], tasks: [], events: [] };
 let db;
 let ready = false;
 
@@ -24,7 +25,7 @@ const done = tx => new Promise((ok, fail) => {
 });
 
 async function openDb() {
-  const req = indexedDB.open('garten', 3);
+  const req = indexedDB.open('garten', 4);
   req.onupgradeneeded = () => STORES.filter(s => !req.result.objectStoreNames.contains(s))
     .forEach(s => req.result.createObjectStore(s, { keyPath: 'id' }));
   req.onblocked = () => {
@@ -237,9 +238,25 @@ const editPlant = plant =>
   });
 
 const newPlant = (seed) => editPlant({
-  name: seed?.name || '', category: seed?.category || 'Gemüse', seedId: seed?.id || '', perennial: seed?.cycle === 'Mehrjährig', status: 'Gesät', sowDate: today(),
+  name: seed?.name || '', category: seed?.category || 'Gemüse', seedId: seed?.id || '', perennial: seed?.cycle === 'Mehrjährig' || WOODY.includes(seed?.category), status: 'Gesät', sowDate: today(),
   method: seed && !seed.indoor?.length && seed.direct?.length ? 'Direktsaat' : 'Vorgezogen',
 });
+
+const EVENT_TYPES = ['Rückschnitt', 'Blüte', 'Fruchtansatz', 'Düngung', 'Sonstiges'];
+const EVENT_ICONS = { 'Rückschnitt': '✂️', 'Blüte': '🌸', 'Fruchtansatz': '🍒', 'Düngung': '🧪', 'Sonstiges': '📝' };
+const editEvent = (plant, e) => form('Ereignis', [
+  ['type', 'Was ist passiert?', 'select', EVENT_TYPES],
+  ['date', 'Datum', 'date'],
+  ['notes', 'Notizen (z. B. wie stark geschnitten, Fruchtmenge)', 'textarea'],
+  ['photo', 'Foto', 'photo'],
+], e || { plantId: plant.id, type: 'Rückschnitt', date: today() }, async out => { await put('events', out); go('#pflanzen/' + plant.id); });
+
+const editTask = (t = { due: '' }) => form(t.id ? 'Aufgabe bearbeiten' : 'Neue Aufgabe', [
+  ['name', 'Aufgabe'],
+  ['due', 'Fällig am (optional)', 'date'],
+  ['plantId', 'Zu Pflanze (optional)', 'select', [['', '– keine –'], ...[...data.plants].sort((a, b) => a.name.localeCompare(b.name, 'de')).map(p => [p.id, p.name])]],
+  ['notes', 'Notizen', 'textarea'],
+], t, async out => { await put('tasks', out); go(location.hash.startsWith('#aufgabe') ? '#aufgaben' : location.hash.startsWith('#pflanzen/') ? location.hash : '#heute'); });
 
 const editHarvest = (plant, h) => form('Ernte', harvestFields,
   h || { plantId: plant.id, date: today(), unit: plant.category === 'Schnittblume' ? 'Stiele' : 'Gramm', use: plant.category === 'Schnittblume' ? 'Vase' : 'Gegessen', quality: 'Gut' },
@@ -442,6 +459,14 @@ const actionCard = (p, sub, action, label, text) =>
     <div>${esc(p.name)}<small>${esc(sub)}</small></div></a>
     <button data-action="${action}" data-id="${esc(p.id)}" aria-label="${label}">${text}</button></div>`;
 
+const taskCard = t => {
+  const plant = byId('plants', t.plantId), late = t.due && t.due < today();
+  const sub = [t.due && (late ? '⚠️ fällig seit ' : 'fällig ') + fmt(t.due), plant && plant.name, t.notes].filter(Boolean).join(' · ');
+  return `<div class="card"><a class="grow" href="#aufgabe/${esc(t.id)}"><span>${t.done ? '✅' : '☐'}</span><div>${esc(t.name)}<small>${esc(sub)}</small></div></a>
+    <button data-action="${t.done ? 'undone' : 'done'}" data-id="${esc(t.id)}" aria-label="${t.done ? 'Wieder öffnen' : 'Erledigt'}">${t.done ? '↩︎' : '✓'}</button></div>`;
+};
+const openTasks = () => data.tasks.filter(t => !t.done).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+
 function germinated(plant) {
   const again = plant.germinated !== '' && plant.germinated != null;
   form(again ? 'Gekeimte ändern' : 'Gekeimt', [
@@ -558,6 +583,8 @@ const views = {
       sections.push('<h2>Gießen</h2>' + (rain >= 5 ? `<p class="muted">🌧️ In den letzten Tagen fielen ${rain} mm Regen – draußen evtl. nicht nötig.</p>` : '') +
         thirsty.map(({ p, last }) => actionCard(p, `${p.watered ? 'Gegossen vor' : 'Gesät vor'} ${daysAgo(last)} Tagen${p.location ? ' · ' + p.location : ''}`, 'water', 'Gegossen', '💧')).join(''));
     }
+    sections.push(`<h2>Aufgaben</h2>${openTasks().map(taskCard).join('') || empty('Keine offenen Aufgaben.')}
+      <div class="actions"><button class="secondary" data-action="newTask">+ Aufgabe</button><button class="secondary" data-action="allTasks">Alle ansehen</button></div>`);
     add('Braucht Aufmerksamkeit', active.filter(p => ['Krank', 'Braucht Aufmerksamkeit'].includes(p.health)).map(p => plantCard(p, p.health)));
     add('Keimung prüfen', active.filter(p => {
       const seed = byId('seeds', p.seedId);
@@ -586,8 +613,16 @@ const views = {
       ${savedThisYear.length ? `<div class="tile"><b>${savedThisYear.length}</b>Mal Samen gesammelt<small>${y}</small></div>` : ''}
       <a class="tile" href="#saatgut"><b>${data.seeds.length}</b>Sorten im Saatgut<small>&nbsp;</small></a></div>` : '';
 
-    return ['Heute', '<div id="weather"></div>' + overview + (sections.join('') ||
-      empty(data.seeds.length || data.plants.length ? 'Gerade steht nichts an.' : 'Willkommen! Lege zuerst unter „Saatgut“ deine Samen an.'))];
+    return ['Heute', '<div id="weather"></div>' + overview + (sections.join('') +
+      (data.seeds.length || data.plants.length ? '' : empty('Willkommen! Lege zuerst unter „Saatgut“ deine Samen an.')))];
+  },
+
+  aufgaben() {
+    const doneList = data.tasks.filter(t => t.done).sort((a, b) => (b.doneDate || '').localeCompare(a.doneDate || ''));
+    return ['Aufgaben', '<div class="actions"><button data-action="newTask">+ Aufgabe</button></div>' +
+      (openTasks().map(taskCard).join('') || empty('Keine offenen Aufgaben.')) +
+      (doneList.length ? '<h2>Erledigt</h2>' + doneList.map(taskCard).join('') +
+        '<div class="actions"><button class="secondary" data-action="clearDone">Erledigte löschen</button></div>' : '')];
   },
 
   ort() {
@@ -690,6 +725,9 @@ const views = {
       const key = h.date.slice(0, 4) + '|' + h.unit;
       totals[key] = (totals[key] || 0) + Number(h.quantity || 0);
     });
+    const woody = WOODY.includes(p.category);
+    const events = data.events.filter(e => e.plantId === id).sort(newest);
+    const lastOf = type => fmt(events.find(e => e.type === type)?.date);
     const stages = stageCounts(p);
     const base = Number(stages[0]?.[2]) || 0;
     const funnel = stages.length > 1 || stages.length && p.status !== 'Gesät' ? `<h2>Von der Aussaat bis zur Pflanze</h2><div class="funnel">${stages.map(([, label, n]) => {
@@ -700,10 +738,14 @@ const views = {
       details([['Phase', p.status], ['Zustand', p.health], ['Kategorie', p.category], ['Mehrjährig', p.perennial ? 'Ja' : ''],
         ['Anzucht', p.method], ['Gesät / gepflanzt', fmt(p.sowDate)], ['Keimung', fmt(p.germDate)],
         ['Ausgepflanzt', fmt(p.plantOut)], ['Standort', p.location], ['Gegossen', fmt(p.watered)], ['Gedüngt', fmt(p.fertilised)],
+        ...(woody ? [['Letzter Rückschnitt', lastOf('Rückschnitt')], ['Letzte Blüte', lastOf('Blüte')], ['Letzter Fruchtansatz', lastOf('Fruchtansatz')]] : []),
         ['Fehlschlag', p.failure], ['Notizen', p.notes]]) +
       funnel + (seed ? card('#saatgut/' + seed.id, 'Saatgut: ' + seed.name, seed.source, '', '📦') : '') +
       `<div class="actions">${['Gesät', 'Gekeimt', 'Pikiert'].includes(p.status) ? `<button data-action="germinated">🌱 ${p.germinated ? 'Gekeimte ändern' : 'Gekeimt'}</button>` : ''}${['Gesät', 'Gekeimt', 'Pikiert', 'Abgehärtet', 'Ausgepflanzt'].includes(p.status) ? `<button data-action="plantedOut">🪴 ${p.plantedCount ? 'Ausgepflanzte ändern' : 'Ausgepflanzt'}</button>` : ''}<button data-action="harvest">+ Ernte</button><button data-action="saveSeeds">+ Samen sammeln</button>
-       <button class="secondary" data-action="water">💧 Gegossen</button><button class="secondary" data-action="fertilise">Gedüngt</button></div>
+       ${woody ? '<button data-action="event" data-type="Rückschnitt">✂️ Rückschnitt</button><button data-action="event" data-type="Blüte">🌸 Blüte</button><button data-action="event" data-type="Fruchtansatz">🍒 Früchte</button>' : ''}<button class="secondary" data-action="water">💧 Gegossen</button><button class="secondary" data-action="fertilise">Gedüngt</button></div>
+       <button class="secondary" data-action="newTaskFor">+ Aufgabe zu dieser Pflanze</button>
+       ${woody ? `<h2>Verlauf (Schnitt, Blüte, Früchte)</h2>${events.map(e => card('#ereignis/' + e.id, `${fmt(e.date)}: ${e.type}`, e.notes, e.photo, EVENT_ICONS[e.type])).join('') || empty('Noch nichts eingetragen.')}` : ''}
+       ${data.tasks.some(t => t.plantId === id && !t.done) ? '<h2>Offene Aufgaben</h2>' + data.tasks.filter(t => t.plantId === id && !t.done).map(taskCard).join('') : ''}
        <h2>Ernten</h2>` +
       Object.entries(totals).sort().reverse().map(([key, sum]) => {
         const [year, unit] = key.split('|');
@@ -728,13 +770,20 @@ function render() {
     $('#view').insertAdjacentHTML('beforeend', '<button class="danger" data-action="delHarvest">Ernte löschen</button>');
     return;
   }
+  if (page === 'ereignis' || page === 'aufgabe') {
+    const isEvent = page === 'ereignis', item = byId(isEvent ? 'events' : 'tasks', id);
+    if (!item) return go(isEvent ? '#pflanzen' : '#aufgaben');
+    if (isEvent) editEvent(byId('plants', item.plantId), item); else editTask(item);
+    $('#view').insertAdjacentHTML('beforeend', `<button class="danger" data-action="${isEvent ? 'delEvent' : 'delTask'}">Löschen</button>`);
+    return;
+  }
   const name = id ? { saatgut: 'seed', pflanzen: 'plant', beete: 'area' }[page] : page;
   const result = (views[name] || views.heute)(id);
   if (!result) return go('#' + page);
   $('#title').textContent = result[0];
   $('#view').innerHTML = result[1];
-  $('#back').hidden = !id && page !== 'ort';
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.hash === '#' + (views[page] && page !== 'ort' ? page : 'heute')));
+  $('#back').hidden = !id && !['ort', 'aufgaben'].includes(page);
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('active', a.hash === '#' + (views[page] && !['ort', 'aufgaben'].includes(page) ? page : 'heute')));
   if (name === 'heute') loadWeather();
   window.scrollTo(0, 0);
 }
@@ -757,6 +806,8 @@ async function importBackup(file) {
   const backup = JSON.parse(await file.text());
   backup.areas ??= [];
   backup.settings ??= [];
+  backup.tasks ??= [];
+  backup.events ??= [];
   if (backup.app !== 'garten' || !STORES.every(s => Array.isArray(backup[s]))) throw new Error('Das ist kein Garten-Backup.');
   if (!confirm('Alle aktuellen Daten durch das Backup ersetzen?')) return;
   const tx = db.transaction(STORES, 'readwrite'); // eine Transaktion: alles oder nichts
@@ -788,12 +839,22 @@ const actions = {
   plantedOut: id => plantedOut(byId('plants', id)),
   water: async id => { await put('plants', { ...byId('plants', id), watered: today() }); render(); },
   fertilise: async id => { await put('plants', { ...byId('plants', id), fertilised: today() }); render(); },
+  event: (id, type) => editEvent(byId('plants', id), { plantId: id, type, date: today() }),
+  newTask: () => editTask(),
+  newTaskFor: id => editTask({ plantId: id, due: '' }),
+  allTasks: () => go('#aufgaben'),
+  done: async id => { await put('tasks', { ...byId('tasks', id), done: true, doneDate: today() }); render(); },
+  undone: async id => { await put('tasks', { ...byId('tasks', id), done: false, doneDate: '' }); render(); },
+  clearDone: async () => { if (confirm('Alle erledigten Aufgaben löschen?')) { for (const t of data.tasks.filter(t => t.done)) await remove('tasks', t.id); render(); } },
+  delTask: async id => { if (confirm('Aufgabe löschen?')) { await remove('tasks', id); go('#aufgaben'); } },
+  delEvent: async id => { if (confirm('Eintrag löschen?')) { const { plantId } = byId('events', id); await remove('events', id); go('#pflanzen/' + plantId); } },
   delSeed: async id => { if (confirm('Saatgut löschen?')) { await remove('seeds', id); go('#saatgut'); } },
   delPlant: async id => {
     if (!confirm('Pflanze samt Ernten löschen? Gesammeltes Saatgut bleibt erhalten.')) return;
-    for (const store of ['harvests', 'saves']) {
+    for (const store of ['harvests', 'saves', 'events']) {
       for (const x of data[store].filter(x => x.plantId === id)) await remove(store, x.id);
     }
+    for (const t of data.tasks.filter(t => t.plantId === id)) await put('tasks', { ...t, plantId: '' });
     await remove('plants', id);
     go('#pflanzen');
   },
@@ -843,12 +904,14 @@ document.addEventListener('click', async e => {
   else if (button.id === 'back') {
     // Aus einem Formular zurück zur Ansicht, sonst eine Ebene höher
     const [page, id] = location.hash.slice(1).split('/');
-    if (page === 'ort') go('#heute');
-    else if ($('#view form') && page !== 'ernte') render();
+    if (page === 'ort' || page === 'aufgaben') go('#heute');
+    else if ($('#view form') && !['ernte', 'ereignis', 'aufgabe'].includes(page)) render();
     else if (page === 'ernte') go('#pflanzen/' + byId('harvests', id).plantId);
+    else if (page === 'ereignis') go('#pflanzen/' + byId('events', id).plantId);
+    else if (page === 'aufgabe') go('#aufgaben');
     else go('#' + page);
   } else if (button.dataset.action) {
-    try { await actions[button.dataset.action](button.dataset.id || location.hash.split('/')[1]); }
+    try { await actions[button.dataset.action](button.dataset.id || location.hash.split('/')[1], button.dataset.type); }
     catch (err) { alert('Das hat nicht geklappt: ' + err.message); }
   }
 });
